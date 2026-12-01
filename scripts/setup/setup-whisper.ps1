@@ -2,6 +2,9 @@ param([string]$Release = "v1.9.1")
 
 $ErrorActionPreference = "Stop"
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+
+# Security hardening: every download is checked against scripts\config\SHA256SUMS.
+. (Join-Path $scriptDir "Verify-Checksum.ps1")
 $rootDir = Split-Path -Parent (Split-Path -Parent $scriptDir)
 $appDir = Join-Path $rootDir "app"
 $toolsDir = Join-Path $appDir "tools"
@@ -29,6 +32,9 @@ function Download-File {
         $client.DownloadFile($Url, $DestPath)
     } finally {
         $client.Dispose()
+    }
+    if (-not (Test-DownloadChecksum -Path $DestPath -Url $Url)) {
+        throw "Checksum verification failed for $Label."
     }
 }
 

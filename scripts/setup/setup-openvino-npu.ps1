@@ -4,6 +4,9 @@
 $ErrorActionPreference = "Stop"
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+
+# Security hardening: every download is checked against scripts\config\SHA256SUMS.
+. (Join-Path $scriptDir "Verify-Checksum.ps1")
 $rootDir = Split-Path -Parent (Split-Path -Parent $scriptDir)
 $appDir = Join-Path $rootDir "app"
 $toolsDir = Join-Path $appDir "tools"
@@ -14,7 +17,8 @@ $getPip = Join-Path $toolsDir "get-pip.py"
 
 $pythonVersion = "3.11.9"
 $pythonZipUrl = "https://www.python.org/ftp/python/$pythonVersion/python-$pythonVersion-embed-amd64.zip"
-$getPipUrl = "https://bootstrap.pypa.io/get-pip.py"
+# Pinned to an exact commit of pypa/get-pip (tag 26.3) so its checksum stays fixed.
+$getPipUrl = "https://raw.githubusercontent.com/pypa/get-pip/03f582d4710047617da50bd36a871b596e651363/public/get-pip.py"
 
 function Enable-Tls12 {
   try {
@@ -32,6 +36,9 @@ function Download-File {
   $client = New-Object System.Net.WebClient
   $client.Headers.Add("User-Agent", "Uncensored-AI-Studio-Setup")
   $client.DownloadFile($Url, $Dest)
+  if (-not (Test-DownloadChecksum -Path $Dest -Url $Url)) {
+    throw "Checksum verification failed for $Label."
+  }
 }
 
 function Expand-Zip {

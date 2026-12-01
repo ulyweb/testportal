@@ -364,3 +364,63 @@ test("hardening: launchers only stop the app's own engine processes", () => {
     assert.doesNotMatch(read(relativePath), /xargs kill -9|taskkill \/f/);
   }
 });
+
+test("hardening: every pinned download has a SHA-256 in scripts/config/SHA256SUMS", () => {
+  const sums = new Map(read("scripts/config/SHA256SUMS").split(/\r?\n/)
+    .map((line) => /^([0-9a-f]{64})\s+(\S+)\s*$/.exec(line.trim())).filter(Boolean)
+    .map((m) => [m[2], m[1]]));
+  const names = new Set();
+  // Literal URLs in the Windows setup scripts and the server's in-app backend downloads.
+  for (const file of ["scripts/server/serve.cjs", "scripts/setup/setup.ps1", "scripts/setup/setup-openvino-npu.ps1"]) {
+    for (const m of read(file).matchAll(/https:\/\/(?:github\.com|nodejs\.org|raw\.githubusercontent\.com)\/[^"'`\s]+?\.(?:zip|tar\.gz|tar\.xz|py)\b/g)) {
+      if (!m[0].includes("$")) names.add(m[0].split("/").pop());
+    }
+  }
+  // Templated names in the bash/PowerShell setup scripts, expanded with their pinned versions.
+  const llama = /RELEASE="\$\{LLAMA_RELEASE:-([^}]+)\}"/.exec(read("scripts/setup/setup-llama.sh"))[1];
+  for (const file of ["scripts/setup/setup-llama.sh", "scripts/setup/setup-llama.ps1"]) {
+    for (const m of read(file).matchAll(/"((?:llama-\$(?:RELEASE|Release)|cudart-llama)[^"]*\.(?:zip|tar\.gz))"/g)) {
+      names.add(m[1].replace(/\$(RELEASE|Release)/, llama));
+    }
+  }
+  for (const file of ["scripts/setup/setup-whisper.sh", "scripts/setup/setup-whisper.ps1"]) {
+    for (const m of read(file).matchAll(/"(whisper-bin-[^"]+\.(?:zip|tar\.gz))"/g)) names.add(m[1]);
+  }
+  const setupSh = read("scripts/setup/setup.sh");
+  const sdHash = /SD_RELEASE="[^"]*-([0-9a-f]+)"/.exec(setupSh)[1];
+  for (const m of setupSh.matchAll(/\$SD_BASE_URL\/(sd-master-\$\{SD_SHORT_HASH\}[^"]+\.zip)/g)) {
+    names.add(m[1].replace("${SD_SHORT_HASH}", sdHash));
+  }
+  const node = /NODE_VERSION="([^"]+)"/.exec(setupSh)[1];
+  for (const plat of ["linux-x64.tar.xz", "darwin-x64.tar.gz", "darwin-arm64.tar.gz"]) names.add(`node-v${node}-${plat}`);
+
+  assert.ok(names.size >= 30, `expected to find the pinned downloads, found ${names.size}`);
+  const missing = [...names].filter((name) => !sums.has(name));
+  assert.deepEqual(missing, [], "add these files' SHA-256 to scripts/config/SHA256SUMS");
+});
+
+test("hardening: server checksum lookup reads the pinned manifest", () => {
+  const server = read("scripts/server/serve.cjs");
+  const source = /function getPinnedSha256\(url\) \{[\s\S]*?\n\}\n/.exec(server)[0];
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const getPinnedSha256 = new Function("fs", "path", "__dirname", `${source}; return getPinnedSha256;`)(
+    fs, path, path.join(__dirname, "..", "server"));
+  const url = "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-782-b290693/sd-master-b290693-bin-win-cpu-x64.zip";
+  assert.match(getPinnedSha256(url), /^[0-9a-f]{64}$/);
+  assert.equal(getPinnedSha256("https://example.com/not-pinned.zip"), "");
+  assert.match(server, /checksum mismatch \(expected/);
+  for (const file of ["scripts/setup/setup.sh", "scripts/setup/setup-llama.sh", "scripts/setup/setup-whisper.sh"]) {
+    assert.match(read(file), /verify_download /);
+  }
+  for (const file of ["scripts/setup/setup.ps1", "scripts/setup/setup-llama.ps1", "scripts/setup/setup-whisper.ps1", "scripts/setup/setup-openvino-npu.ps1"]) {
+    assert.match(read(file), /Test-DownloadChecksum/);
+  }
+});
+
+test("hardening: static files can't escape the frontend folder and the page has a CSP", () => {
+  const server = read("scripts/server/serve.cjs");
+  assert.match(server, /!pathInside\(filePath, DIST\)/);
+  assert.match(server, /headers\["Content-Security-Policy"\] = CONTENT_SECURITY_POLICY/);
+  assert.match(server, /"script-src 'self'"/);
+});

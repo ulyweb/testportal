@@ -7,6 +7,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=verify-checksum.sh
+source "$SCRIPT_DIR/verify-checksum.sh"
 ROOT_DIR="$(dirname "$(dirname "$SCRIPT_DIR")")"
 APP_DIR="$ROOT_DIR/app"
 FRONTEND_DIR="$APP_DIR/frontend"
@@ -119,6 +121,7 @@ download_file() {
     return 1
   }
 
+  verify_download "$tmp_dest" "$url" || return 1
   mv "$tmp_dest" "$dest"
   echo ""
   local fsize

@@ -9,6 +9,7 @@ const fs       = require("fs");
 const net      = require("net");
 const os       = require("os");
 const path     = require("path");
+const crypto   = require("crypto");
 const { spawn, spawnSync, execSync, exec, execFile } = require("child_process");
 const { comprehensiveWebSearch } = require("../search/core");
 const { detectModelKindCached } = require("./model-kind.cjs");
@@ -68,6 +69,37 @@ const SECURITY_HEADERS = {
   "Referrer-Policy": "no-referrer",
   "Cross-Origin-Resource-Policy": "same-origin",
 };
+
+// Content-Security-Policy for the app page: everything loads from this server only.
+// 'unsafe-inline' styles are needed for React style attributes and KaTeX;
+// blob:/data: cover generated images, audio clips and the PDF reader.
+const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "media-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'self'",
+  "worker-src 'self' blob:",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join("; ");
+
+// Pinned SHA-256 checksums for downloaded programs (scripts/config/SHA256SUMS).
+function getPinnedSha256(url) {
+  try {
+    const name = path.basename(new URL(url).pathname);
+    const lines = fs.readFileSync(path.join(__dirname, "..", "config", "SHA256SUMS"), "utf8").split(/\r?\n/);
+    for (const line of lines) {
+      const match = /^([0-9a-f]{64})\s+(\S+)\s*$/i.exec(line.trim());
+      if (match && match[2] === name) return match[1].toLowerCase();
+    }
+  } catch (_) {}
+  return "";
+}
 
 // Download filenames come from URLs; keep them to plain, safe characters.
 function safeDownloadName(name, fallback = "model.bin") {
@@ -5284,9 +5316,11 @@ function startImageBackendDownload(backendId, redirectCount = 0, redirectUrl = "
     let downloadedBytes = 0;
     let lastTime = Date.now();
     let lastDownloaded = 0;
+    const hasher = crypto.createHash("sha256");
 
     response.on("data", (chunk) => {
       downloadedBytes += chunk.length;
+      hasher.update(chunk);
       downloadState.downloadedBytes = downloadedBytes;
       if (!fileStream.write(chunk)) {
         response.pause();
@@ -5319,6 +5353,16 @@ function startImageBackendDownload(backendId, redirectCount = 0, redirectUrl = "
       }
       fileStream.end(() => {
         try {
+          // Security hardening: only install a backend whose SHA-256 matches the pinned value.
+          const sourceUrl = isRuntimeStage ? backend.runtimeUrl : backend.url;
+          const expected = getPinnedSha256(sourceUrl);
+          const actual = hasher.digest("hex");
+          if (!expected && process.env.UAIS_ALLOW_UNVERIFIED !== "1") {
+            throw new Error(`no pinned checksum for ${path.basename(new URL(sourceUrl).pathname)} in scripts/config/SHA256SUMS`);
+          }
+          if (expected && actual !== expected) {
+            throw new Error(`checksum mismatch (expected ${expected}, got ${actual}); the download may be corrupted or tampered with`);
+          }
           replaceFileWithRetry(tempPath, destPath);
           downloadState.speed = "Installing";
           downloadState.progress = 95;
@@ -7755,8 +7799,16 @@ async function getLlmfitRecommendations(useCase = "chat", limit = 10) {
   }
 
   // ── Static frontend files ─────────────────────────────────────────────────
-  let filePath = path.join(DIST, req.url === "/" ? "index.html" : req.url);
-  filePath = filePath.split("?")[0];
+  // Security hardening: decode the path once and refuse anything that resolves
+  // outside the built frontend folder (blocks /../ path traversal).
+  let requestPath = String(req.url || "/").split("?")[0];
+  try { requestPath = decodeURIComponent(requestPath); } catch (_) {
+    res.writeHead(400); res.end("Bad request"); return;
+  }
+  let filePath = path.join(DIST, requestPath === "/" ? "index.html" : requestPath);
+  if (requestPath.includes("\0") || !pathInside(filePath, DIST)) {
+    res.writeHead(404); res.end("Not found"); return;
+  }
   if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
     filePath = path.join(DIST, "index.html");
   }
@@ -7766,7 +7818,9 @@ async function getLlmfitRecommendations(useCase = "chat", limit = 10) {
 
   fs.readFile(filePath, (err, data) => {
     if (err) { res.writeHead(404); res.end("Not found"); return; }
-    res.writeHead(200, { "Content-Type": mime });
+    const headers = { "Content-Type": mime };
+    if (ext === ".html") headers["Content-Security-Policy"] = CONTENT_SECURITY_POLICY;
+    res.writeHead(200, headers);
     res.end(data);
   });
 });
