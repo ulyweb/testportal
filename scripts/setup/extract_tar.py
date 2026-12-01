@@ -60,6 +60,15 @@ def main():
                 else:
                     regular_members.append(member)
 
+            # Security hardening: refuse entries that would land outside dest_dir.
+            root = os.path.realpath(dest_dir)
+            for member in regular_members:
+                target = os.path.realpath(os.path.join(root, member.name))
+                if target != root and not target.startswith(root + os.sep):
+                    raise RuntimeError(f"Unsafe path in archive: {member.name}")
+                if member.isdev():
+                    raise RuntimeError(f"Device file in archive: {member.name}")
+
             # Extract regular files and directories first
             tar.extractall(path=dest_dir, members=regular_members)
 
@@ -82,6 +91,12 @@ def main():
                     return target_abs
 
                 target_abs = resolve_final_target(full_link_path, link_target)
+                # Security hardening: skip links that point outside the extracted folder.
+                real_root = os.path.realpath(dest_dir)
+                if not os.path.realpath(target_abs).startswith(real_root + os.sep) or \
+                   not os.path.realpath(full_link_path).startswith(real_root + os.sep):
+                    print(f"Warning: skipping link outside archive folder: {link_path} -> {link_target}", file=sys.stderr)
+                    continue
 
                 # Ensure parent directory exists
                 os.makedirs(link_dir, exist_ok=True)

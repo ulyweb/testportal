@@ -73,8 +73,7 @@ pause >nul
 
 :: Clear old managed backend processes before setup so app/tools/node-win can be replaced.
 :: Do not kill the frontend port; launch will select a free frontend port automatically.
-for /f "tokens=5" %%a in ('netstat -aon 2^>nul ^| findstr ":8080 "') do taskkill /f /pid %%a >nul 2>nul
-for /f "tokens=5" %%a in ('netstat -aon 2^>nul ^| findstr ":%LLM_PORT% "') do taskkill /f /pid %%a >nul 2>nul
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\setup\stop-managed-backends.ps1" -Ports 8080,%LLM_PORT%
 
 powershell -ExecutionPolicy Bypass -File "%SETUP%"
 if errorlevel 1 (
@@ -104,8 +103,7 @@ if not "%FRONTEND_PORT%"=="%REQUESTED_FRONTEND_PORT%" echo  Frontend port %REQUE
 
 :: Clear managed backend ports to prevent stale API conflicts.
 echo  Clearing backend port 8080 and text port %LLM_PORT%...
-for /f "tokens=5" %%a in ('netstat -aon 2^>nul ^| findstr ":8080 "') do taskkill /f /pid %%a >nul 2>nul
-for /f "tokens=5" %%a in ('netstat -aon 2^>nul ^| findstr ":%LLM_PORT% "') do taskkill /f /pid %%a >nul 2>nul
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\setup\stop-managed-backends.ps1" -Ports 8080,%LLM_PORT%
 
 :: Start frontend server + backend manager (serve.cjs manages sd-vulkan.exe)
 echo  Starting Uncensored AI Studio...

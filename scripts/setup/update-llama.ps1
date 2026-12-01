@@ -25,7 +25,14 @@ try {
     if (-not $stale) { exit 0 }
 
     Write-Host ""
-    Write-Host "  Updating the llama.cpp text backend to $required (installed: $stale)..."
+    Write-Host "  A llama.cpp text backend update is available: $required (installed: $stale)."
+    # Security hardening: never download and install new binaries without asking.
+    $answer = Read-Host "  Download and install it now? [y/N]"
+    if ($answer -notmatch '^[Yy]$') {
+        Write-Host "  Skipping the update. Continuing with the installed version."
+        exit 0
+    }
+    Write-Host "  Updating the llama.cpp text backend to $required..."
     & $setupScript
     Write-Host "  llama.cpp text backend updated."
 } catch {

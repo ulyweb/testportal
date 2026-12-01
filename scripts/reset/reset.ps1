@@ -128,12 +128,8 @@ if (Test-Path $activeOsFile) {
 }
 
 
-# Delete package-lock.json in frontend
-$lockFile = Join-Path $appDir "frontend\package-lock.json"
-if (Test-Path $lockFile) {
-    Write-Host "   >> Removing frontend package-lock.json..." -ForegroundColor Cyan
-    Remove-Item $lockFile -Force -ErrorAction SilentlyContinue
-}
+# Security hardening: the frontend package-lock.json is kept so reinstalls use
+# the same reviewed dependency versions.
 
 Write-Host ""
 Write-Host "  ============================================================" -ForegroundColor Green

@@ -2,6 +2,9 @@
 # scripts/setup/ lives under root, app/ is a root sibling of scripts/
 
 $scriptDir   = Split-Path -Parent $MyInvocation.MyCommand.Path
+
+# Security hardening: every download is checked against scripts\config\SHA256SUMS.
+. (Join-Path $scriptDir "Verify-Checksum.ps1")
 $rootDir     = Split-Path -Parent (Split-Path -Parent $scriptDir)
 $appDir      = Join-Path $rootDir "app"
 $frontendDir = Join-Path $appDir  "frontend"
@@ -69,7 +72,16 @@ function Enable-Tls12 {
     }
 }
 
+# Downloads, then verifies once the file is closed. -MicrosoftSigned checks the
+# Authenticode signature instead of a pinned hash (for the always-latest VC++ installer).
 function Invoke-RichDownload {
+    param([string]$Url, [string]$Dest, [string]$Label, [switch]$MicrosoftSigned)
+    if (-not (Invoke-RichDownloadRaw -Url $Url -Dest $Dest -Label $Label)) { return $false }
+    if ($MicrosoftSigned) { return (Test-MicrosoftSignature -Path $Dest) }
+    return (Test-DownloadChecksum -Path $Dest -Url $Url)
+}
+
+function Invoke-RichDownloadRaw {
     param([string]$Url, [string]$Dest, [string]$Label)
     Print-Info "Downloading: $Label"
     Write-Host ""
@@ -214,7 +226,8 @@ function Ensure-VisualCppRuntime {
     $ok = Invoke-RichDownload `
         -Url "https://aka.ms/vc14/vc_redist.x64.exe" `
         -Dest $installer `
-        -Label "Microsoft Visual C++ Redistributable (x64)"
+        -Label "Microsoft Visual C++ Redistributable (x64)" `
+        -MicrosoftSigned
 
     if (-not $ok) {
         throw "Cannot download the Microsoft Visual C++ Redistributable. Install https://aka.ms/vc14/vc_redist.x64.exe manually, then run setup again."

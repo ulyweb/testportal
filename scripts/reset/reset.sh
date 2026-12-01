@@ -113,11 +113,8 @@ if [[ -f "$APP_DIR/frontend/.active_modules_os" ]]; then
   rm -f "$APP_DIR/frontend/.active_modules_os"
 fi
 
-# Delete package-lock.json in frontend
-if [[ -f "$APP_DIR/frontend/package-lock.json" ]]; then
-  echo "   >> Removing frontend package-lock.json..."
-  rm -f "$APP_DIR/frontend/package-lock.json"
-fi
+# Security hardening: the frontend package-lock.json is kept so reinstalls use
+# the same reviewed dependency versions.
 
 echo ""
 echo "  ============================================================"

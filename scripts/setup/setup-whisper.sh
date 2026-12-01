@@ -2,6 +2,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=verify-checksum.sh
+source "$SCRIPT_DIR/verify-checksum.sh"
 ROOT_DIR="$(dirname "$(dirname "$SCRIPT_DIR")")"
 APP_DIR="$ROOT_DIR/app"
 TOOLS_DIR="$APP_DIR/tools"
@@ -27,7 +29,8 @@ download_and_extract() {
   mkdir -p "$TOOLS_DIR" "$dest"
   rm -f "$archive" "$archive.part"
   echo "   >>   Downloading $asset"
-  curl -fSL --progress-bar "$url" -o "$archive.part"
+  curl -fSL --progress-bar "$url" -o "$archive.part" || { rm -f "$archive.part"; return 1; }
+  verify_download "$archive.part" "$url" || return 1
   mv "$archive.part" "$archive"
   if command -v python3 >/dev/null 2>&1; then
     python3 "$SCRIPT_DIR/extract_tar.py" --archive "$archive" --dest "$dest" --strip-components=1

@@ -23,7 +23,17 @@ done < <(find "$LLM_ROOT" -mindepth 3 -maxdepth 3 -name llama-server -type f 2>/
 [[ -n "$STALE" ]] || exit 0
 
 echo ""
-echo "  Updating the llama.cpp text backend to $REQUIRED (installed: $STALE)..."
+echo "  A llama.cpp text backend update is available: $REQUIRED (installed: $STALE)."
+# Security hardening: never download and install new binaries without asking.
+ANSWER="n"
+if [[ -t 0 ]]; then
+  read -t 30 -rp "  Download and install it now? [y/N]: " ANSWER || ANSWER="n"
+fi
+if [[ ! "$ANSWER" =~ ^[Yy]$ ]]; then
+  echo "  Skipping the update. Continuing with the installed version."
+  exit 0
+fi
+echo "  Updating the llama.cpp text backend to $REQUIRED..."
 if bash "$SCRIPT_DIR/setup-llama.sh"; then
   echo "  llama.cpp text backend updated."
 else
