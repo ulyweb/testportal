@@ -221,10 +221,16 @@ test("Kokoro setup uses pinned online dependencies and skips optional CUDA paylo
 });
 
 test("issue 101: Kokoro setup declares build dependencies for sharp compilation", () => {
+  // Hardened fork: dependencies live in a committed, pinned package.json + lockfile.
+  const pinned = JSON.parse(read("scripts/config/tts-runtime/package.json"));
+  assert.ok(pinned.dependencies["node-addon-api"]);
+  assert.ok(pinned.dependencies["node-gyp"]);
+  assert.ok(pinned.dependencies["kokoro-js"]);
+  for (const version of Object.values(pinned.dependencies)) assert.match(version, /^\d+\.\d+\.\d+$/);
+  const lock = JSON.parse(read("scripts/config/tts-runtime/package-lock.json"));
+  assert.ok(lock.packages["node_modules/node-addon-api"]);
   for (const relativePath of ["scripts/setup/setup-tts.ps1", "scripts/setup/setup-tts.sh"]) {
-    const setup = read(relativePath);
-    assert.match(setup, /node-addon-api/);
-    assert.match(setup, /node-gyp/);
+    assert.match(read(relativePath), /tts-runtime/);
   }
 });
 
@@ -332,4 +338,29 @@ test("launchers update a stale llama.cpp backend so existing installs get backen
   // The release the updater compares against must be the one setup-llama actually installs.
   assert.match(read("scripts/setup/setup-llama.sh"), /^RELEASE="\$\{LLAMA_RELEASE:-b\d+\}"$/m);
   assert.match(read("scripts/setup/setup-llama.ps1"), /param\(\[string\]\$Release = "b\d+"\)/);
+});
+
+test("hardening: local server rejects other websites and sends no wildcard CORS", () => {
+  const server = read("scripts/server/serve.cjs");
+  assert.doesNotMatch(server, /Access-Control-Allow-Origin/);
+  assert.match(server, /function isTrustedRequest\(req\)/);
+  assert.match(server, /if \(!isTrustedRequest\(req\)\)/);
+  assert.match(server, /Content-Type must be application\/json/);
+});
+
+test("hardening: zip extraction never builds a shell command from a filename", () => {
+  const server = read("scripts/server/serve.cjs");
+  assert.doesNotMatch(server, /execSync\(`unzip/);
+  assert.match(server, /execFileSync\("unzip", \["-o", "-q", destPath/);
+  assert.match(server, /filename = safeDownloadName\(filename/);
+});
+
+test("hardening: setup has no third-party prebuilt CUDA download", () => {
+  assert.doesNotMatch(read("scripts/setup/setup.sh"), /leaxer-stable-diffusion\/releases/);
+});
+
+test("hardening: launchers only stop the app's own engine processes", () => {
+  for (const relativePath of ["linux.sh", "mac.sh", "windows.bat"]) {
+    assert.doesNotMatch(read(relativePath), /xargs kill -9|taskkill \/f/);
+  }
 });

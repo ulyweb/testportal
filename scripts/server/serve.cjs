@@ -39,6 +39,43 @@ let PORT_LLM = PREFERRED_LLM_PORT;
 let PORT_SPEECH = PREFERRED_SPEECH_PORT;
 let PORT_TTS = PREFERRED_TTS_PORT;
 const MAX_JSON_BODY_BYTES = 64 * 1024 * 1024;
+
+// ── Request gate (security hardening) ─────────────────────────────────────────
+// Only the app's own page may use this server. Blocks other websites (CSRF and
+// cross-origin reads) and DNS-rebinding tricks. Extra host:port names (for a
+// reverse proxy you control) can be added with UAIS_ALLOWED_HOSTS=a:1,b:2.
+const ALLOWED_HOSTS = new Set([
+  `localhost:${PORT_FRONTEND}`,
+  `127.0.0.1:${PORT_FRONTEND}`,
+  `[::1]:${PORT_FRONTEND}`,
+  ...String(process.env.UAIS_ALLOWED_HOSTS || "").split(",").map((h) => h.trim().toLowerCase()).filter(Boolean),
+]);
+const ALLOWED_ORIGINS = new Set([...ALLOWED_HOSTS].flatMap((h) => [`http://${h}`, `https://${h}`]));
+
+function isTrustedRequest(req) {
+  const host = String(req.headers.host || "").toLowerCase();
+  if (!ALLOWED_HOSTS.has(host)) return false;
+  const origin = req.headers.origin;
+  if (origin !== undefined && !ALLOWED_ORIGINS.has(String(origin).toLowerCase())) return false;
+  const site = req.headers["sec-fetch-site"];
+  if (site !== undefined && !["same-origin", "none"].includes(String(site))) return false;
+  return true;
+}
+
+const SECURITY_HEADERS = {
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "no-referrer",
+  "Cross-Origin-Resource-Policy": "same-origin",
+};
+
+// Download filenames come from URLs; keep them to plain, safe characters.
+function safeDownloadName(name, fallback = "model.bin") {
+  let base = String(name || "");
+  try { base = decodeURIComponent(base); } catch (_) {}
+  base = path.basename(base).replace(/[^A-Za-z0-9._+-]/g, "_").replace(/^\.+/, "").slice(0, 200);
+  return base || fallback;
+}
 const SERVER_BUILD = "text-image-v1";
 const ROOT    = path.join(__dirname, "..", "..");
 const DIST    = path.join(ROOT, "app", "dist");
@@ -3633,7 +3670,7 @@ function proxyImageBackendRequest(req, res) {
   }, (proxyRes) => {
     res.writeHead(proxyRes.statusCode || 502, {
       ...proxyRes.headers,
-      "Access-Control-Allow-Origin": "*",
+      
     });
     proxyRes.pipe(res);
   });
@@ -5372,7 +5409,7 @@ function getModelDownloadUrlIssue(url) {
   } catch (_) {
     return "That is not a valid URL.";
   }
-  if (!/^https?:$/.test(parsed.protocol)) return "Only http(s) download URLs are supported.";
+  if (parsed.protocol !== "https:") return "Only https download URLs are supported.";
   if (/(^|\.)huggingface\.co$/i.test(parsed.hostname)) {
     const parts = parsed.pathname.split("/").filter(Boolean);
     const isFileUrl = parts.includes("resolve") || parts.includes("blob");
@@ -5380,6 +5417,10 @@ function getModelDownloadUrlIssue(url) {
   }
   if (!path.extname(path.basename(parsed.pathname))) {
     return `That URL does not point to a model file (no file extension). ${MODEL_FILE_URL_HINT}`;
+  }
+  const ext = path.extname(path.basename(parsed.pathname)).toLowerCase();
+  if (![".safetensors", ".ckpt", ".gguf", ".zip"].includes(ext)) {
+    return `Unsupported file type ${ext}. ${MODEL_FILE_URL_HINT}`;
   }
   return "";
 }
@@ -5405,6 +5446,7 @@ function startModelDownload(url, overrideFilename = null, targetDir = MODELS, ki
       console.error("Failed to parse URL filename:", e);
     }
   }
+  filename = safeDownloadName(filename, "model.gguf");
 
   const destPath = path.join(targetDir, filename);
   const tempPath = `${destPath}.part`;
@@ -5560,8 +5602,13 @@ function startModelDownload(url, overrideFilename = null, targetDir = MODELS, ki
 
           if (destPath.toLowerCase().endsWith(".zip")) {
             try {
-              const { execSync } = require("child_process");
-              execSync(`unzip -o "${destPath}" -d "${path.dirname(destPath)}"`, { stdio: "ignore" });
+              // No shell: arguments are passed as a list, so the filename can't run commands.
+              const { execFileSync } = require("child_process");
+              const entries = execFileSync("unzip", ["-Z1", destPath], { encoding: "utf8" }).split(/\r?\n/).filter(Boolean);
+              if (entries.some((entry) => entry.startsWith("/") || entry.split(/[\\/]/).includes(".."))) {
+                throw new Error("Archive contains unsafe paths; refusing to extract.");
+              }
+              execFileSync("unzip", ["-o", "-q", destPath, "-d", path.dirname(destPath)], { stdio: "ignore" });
               fs.unlinkSync(destPath);
             } catch(err) {
               console.error("Failed to unzip", err);
@@ -5818,6 +5865,14 @@ function getModelInfo(filename) {
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
+    // Browsers can send text/plain or form bodies cross-site without a permission
+    // check; requiring JSON closes that path.
+    const contentType = String(req.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
+    if (contentType !== "application/json") {
+      req.resume();
+      reject(new Error("Content-Type must be application/json"));
+      return;
+    }
     let data = "";
     let bytes = 0;
     req.on("data", chunk => {
@@ -6133,15 +6188,21 @@ function streamModelUpload(req, filename, targetDir = MODELS, mode = "image") {
 
 function json(res, code, obj) {
   const body = JSON.stringify(obj);
-  res.writeHead(code, { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" });
+  res.writeHead(code, { "Content-Type": "application/json" });
   res.end(body);
 }
 
 // ── HTTP Server ───────────────────────────────────────────────────────────────
 const server = http.createServer(async (req, res) => {
-  // CORS preflight
+  for (const [name, value] of Object.entries(SECURITY_HEADERS)) res.setHeader(name, value);
+  if (!isTrustedRequest(req)) {
+    res.writeHead(403, { "Content-Type": "text/plain" });
+    res.end("Forbidden: this server only accepts requests from its own page.");
+    return;
+  }
+  // No CORS is granted: the UI is served from this same origin and doesn't need it.
   if (req.method === "OPTIONS") {
-    res.writeHead(204, { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "Content-Type", "Access-Control-Allow-Methods": "GET,POST" });
+    res.writeHead(204);
     res.end(); return;
   }
 
@@ -6417,6 +6478,7 @@ const server = http.createServer(async (req, res) => {
     if (!url || !filename || !filename.toLowerCase().endsWith(".bin")) {
       return json(res, 400, { ok: false, error: "A speech model .bin URL or catalog model id is required." });
     }
+    if (!/^https:\/\//i.test(url)) return json(res, 400, { ok: false, error: "Only https download URLs are supported." });
     startModelDownload(url, filename, SPEECH_MODELS, "speech");
     return json(res, 200, { ok: true, message: "Speech model download started", filename });
   }
@@ -7262,7 +7324,7 @@ async function getLlmfitRecommendations(useCase = "chat", limit = 10) {
       return json(res, 400, { ok: false, error: "Image model filename must end in .safetensors, .gguf or .ckpt." });
     }
     const urlIssue = overrideFilename
-      ? (/^https?:\/\//i.test(String(url)) ? "" : "Only http(s) download URLs are supported.")
+      ? (/^https:\/\//i.test(String(url)) ? "" : "Only https download URLs are supported.")
       : getModelDownloadUrlIssue(url);
     if (urlIssue) return json(res, 400, { ok: false, error: urlIssue });
     // startModelDownload only guards against concurrent downloads when no filename is passed.
@@ -7278,6 +7340,7 @@ async function getLlmfitRecommendations(useCase = "chat", limit = 10) {
     const url = String(body.url || "");
     if (!url) return json(res, 400, { ok: false, error: "URL is required" });
     if (downloadState.active) return json(res, 409, { ok: false, error: "Another model download is already active." });
+    if (!/^https:\/\//i.test(url)) return json(res, 400, { ok: false, error: "Only https download URLs are supported." });
     try {
       const directUrl = url.includes("huggingface.co") ? url.replace("/blob/", "/resolve/") : url;
       const overrideFilename = body.filename ? path.basename(String(body.filename)) : null;
@@ -7379,7 +7442,7 @@ async function getLlmfitRecommendations(useCase = "chat", limit = 10) {
     const ext = path.extname(filePath).toLowerCase();
     fs.readFile(filePath, (err, data) => {
       if (err) return json(res, 500, { error: err.message });
-      res.writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream", "Access-Control-Allow-Origin": "*" });
+      res.writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream" });
       res.end(data);
     });
     return;
@@ -7403,7 +7466,7 @@ async function getLlmfitRecommendations(useCase = "chat", limit = 10) {
         res.writeHead(416, {
           "Content-Range": `bytes */${stat.size}`,
           "Accept-Ranges": "bytes",
-          "Access-Control-Allow-Origin": "*",
+          
         });
         res.end();
         return;
@@ -7421,7 +7484,7 @@ async function getLlmfitRecommendations(useCase = "chat", limit = 10) {
         res.writeHead(416, {
           "Content-Range": `bytes */${stat.size}`,
           "Accept-Ranges": "bytes",
-          "Access-Control-Allow-Origin": "*",
+          
         });
         res.end();
         return;
@@ -7432,7 +7495,7 @@ async function getLlmfitRecommendations(useCase = "chat", limit = 10) {
         "Content-Length": end - start + 1,
         "Content-Range": `bytes ${start}-${end}/${stat.size}`,
         "Accept-Ranges": "bytes",
-        "Access-Control-Allow-Origin": "*",
+        
       });
       fs.createReadStream(filePath, { start, end }).pipe(res);
       return;
@@ -7442,7 +7505,7 @@ async function getLlmfitRecommendations(useCase = "chat", limit = 10) {
       "Content-Type": contentType,
       "Content-Length": stat.size,
       "Accept-Ranges": "bytes",
-      "Access-Control-Allow-Origin": "*",
+      
     });
     fs.createReadStream(filePath).pipe(res);
     return;
@@ -7703,7 +7766,7 @@ async function getLlmfitRecommendations(useCase = "chat", limit = 10) {
 
   fs.readFile(filePath, (err, data) => {
     if (err) { res.writeHead(404); res.end("Not found"); return; }
-    res.writeHead(200, { "Content-Type": mime, "Access-Control-Allow-Origin": "*" });
+    res.writeHead(200, { "Content-Type": mime });
     res.end(data);
   });
 });

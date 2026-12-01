@@ -57,23 +57,18 @@ if [[ ! -x "$NODE_BIN" || ! -x "$NPM_BIN" ]]; then
   exit 1
 fi
 
-if [[ ! -f "$RUNTIME_DIR/package.json" ]] || ! grep -q "node-addon-api" "$RUNTIME_DIR/package.json"; then
-  cat > "$RUNTIME_DIR/package.json" <<'JSON'
-{"private":true,"type":"module","dependencies":{"kokoro-js":"^1.2.1","node-addon-api":"^7.1.1","node-gyp":"^10.0.0"}}
-JSON
-  rm -f "$RUNTIME_DIR/package-lock.json"
-fi
+# Security hardening: install exact, reviewed versions from the committed lockfile
+# (scripts/config/tts-runtime) instead of whatever is newest on npm.
+PINNED_DIR="$ROOT_DIR/scripts/config/tts-runtime"
+cp "$PINNED_DIR/package.json" "$RUNTIME_DIR/package.json"
+cp "$PINNED_DIR/package-lock.json" "$RUNTIME_DIR/package-lock.json"
 
 cd "$RUNTIME_DIR"
 export PATH="$NODE_DIR/bin:$PATH"
 # Kokoro runs on CPU. Avoid ONNX Runtime's optional CUDA payload, which can
 # fail installation when nvcc reports a newer toolkit such as CUDA 13.
 export ONNXRUNTIME_NODE_INSTALL_CUDA=skip
-if [[ -f "$RUNTIME_DIR/package-lock.json" ]]; then
-  NPM_INSTALL_MODE="ci"
-else
-  NPM_INSTALL_MODE="install"
-fi
+NPM_INSTALL_MODE="ci"
 print_info "Installing pinned kokoro-js dependencies into app/tts-runtime..."
 if supports_symlinks "$RUNTIME_DIR"; then
   "$NPM_BIN" "$NPM_INSTALL_MODE" --prefer-online --no-audit --no-fund

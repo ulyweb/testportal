@@ -556,30 +556,10 @@ if [[ "$VENDOR" == "nvidia" ]]; then
     
     if [[ "$CHOOSE_CUDA" =~ ^[Yy]$ ]]; then
       TRY_DOWNLOAD=1
-      PREBUILT_URL="https://github.com/leaxer-ai/leaxer-stable-diffusion/releases/download/v0.1.0/sd-server-x86_64-unknown-linux-gnu-cuda"
-      PREBUILT_CLI_URL="https://github.com/leaxer-ai/leaxer-stable-diffusion/releases/download/v0.1.0/sd-x86_64-unknown-linux-gnu-cuda"
-      
+      # Security hardening: the third-party prebuilt CUDA binary (leaxer-ai fork) was
+      # removed. CUDA is built from the official stable-diffusion.cpp source instead.
       mkdir -p "$CUDA_BACKEND_DIR"
-      
-      print_info "Attempting to download prebuilt CUDA binary..."
-      if download_file "$PREBUILT_URL" "$CUDA_BACKEND_DIR/sd-server-cuda" "Prebuilt Linux CUDA Server" && \
-         download_file "$PREBUILT_CLI_URL" "$CUDA_BACKEND_DIR/sd-cuda" "Prebuilt Linux CUDA CLI"; then
-        
-        chmod +x "$CUDA_BACKEND_DIR/sd-server-cuda" "$CUDA_BACKEND_DIR/sd-cuda" 2>/dev/null || true
-        
-        print_info "Testing downloaded prebuilt CUDA binary..."
-        if "$CUDA_BACKEND_DIR/sd-server-cuda" --help >/dev/null 2>&1; then
-          print_ok "Prebuilt CUDA binary verified and works! Skipping compilation."
-          TRY_DOWNLOAD=0
-        else
-          print_warn "Prebuilt CUDA binary failed verification test (missing libraries or library mismatch)."
-          rm -f "$CUDA_BACKEND_DIR/sd-server-cuda" "$CUDA_BACKEND_DIR/sd-cuda"
-        fi
-      else
-        print_warn "Failed to download prebuilt CUDA binary."
-        rm -f "$CUDA_BACKEND_DIR/sd-server-cuda" "$CUDA_BACKEND_DIR/sd-cuda"
-      fi
-      
+
       if [[ $TRY_DOWNLOAD -eq 1 ]]; then
         if command -v nvcc >/dev/null 2>&1 && command -v cmake >/dev/null 2>&1 && command -v git >/dev/null 2>&1; then
           print_info "NVIDIA GPU and CUDA compilation tools (nvcc, cmake, git) detected."

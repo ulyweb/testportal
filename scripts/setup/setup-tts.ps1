@@ -29,21 +29,11 @@ if (-not (Test-Path $nodeExe) -or -not (Test-Path $npmCmd)) {
     exit 1
 }
 
-$packageJson = Join-Path $runtimeDir "package.json"
-$needsWrite = $true
-if (Test-Path $packageJson) {
-    $content = Get-Content -Raw -Path $packageJson
-    if ($content -match "node-addon-api" -and $content -match "node-gyp") {
-        $needsWrite = $false
-    }
-}
-if ($needsWrite) {
-    '{"private":true,"type":"module","dependencies":{"kokoro-js":"^1.2.1","node-addon-api":"^7.1.1","node-gyp":"^10.0.0"}}' | Out-File -FilePath $packageJson -Encoding utf8
-    $packageLock = Join-Path $runtimeDir "package-lock.json"
-    if (Test-Path $packageLock) {
-        Remove-Item -Force $packageLock
-    }
-}
+# Security hardening: install exact, reviewed versions from the committed lockfile
+# (scripts\config\tts-runtime) instead of whatever is newest on npm.
+$pinnedDir = Join-Path $rootDir "scripts\config\tts-runtime"
+Copy-Item -Force (Join-Path $pinnedDir "package.json") (Join-Path $runtimeDir "package.json")
+Copy-Item -Force (Join-Path $pinnedDir "package-lock.json") (Join-Path $runtimeDir "package-lock.json")
 
 Push-Location $runtimeDir
 $oldPath = $env:PATH
@@ -53,7 +43,7 @@ try {
     # Kokoro runs on CPU. Skipping ONNX Runtime's optional Linux CUDA payload
     # also avoids setup failures when a machine has a newer CUDA toolkit.
     $env:ONNXRUNTIME_NODE_INSTALL_CUDA = "skip"
-    $installMode = if (Test-Path (Join-Path $runtimeDir "package-lock.json")) { "ci" } else { "install" }
+    $installMode = "ci"
     Print-Info "Installing pinned kokoro-js dependencies into app/tts-runtime..."
     & $npmCmd $installMode --prefer-online --no-audit --no-fund --loglevel=error
     if ($LASTEXITCODE -ne 0) {

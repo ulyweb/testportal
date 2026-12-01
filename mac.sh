@@ -54,6 +54,24 @@ is_port_in_use() {
   (echo >"/dev/tcp/127.0.0.1/$port") >/dev/null 2>&1
 }
 
+# Stop only this app's own engine processes on the managed ports. Anything else
+# using those ports is left alone (security hardening: never kill unrelated programs).
+stop_managed_backends() {
+  local port pid name
+  command -v lsof >/dev/null 2>&1 || return 0
+  for port in 8080 "${LLM_PORT}"; do
+    for pid in $(lsof -t -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null); do
+      name="$(ps -p "$pid" -o comm= 2>/dev/null || true)"
+      case "$name" in
+        *llama-server*|*sd-server*|*sd-cpu*|*sd-vulkan*|*sd-cuda*|*sd-rocm*|*/sd|sd)
+          kill "$pid" >/dev/null 2>&1 || true ;;
+        *)
+          echo "  [WARN] Port $port is used by another program ($name, pid $pid); leaving it running." ;;
+      esac
+    done
+  done
+}
+
 resolve_frontend_port() {
   local preferred="$1"
   local port
@@ -186,12 +204,7 @@ if [[ -n "$SETUP_REASON" ]]; then
 
   # Clear managed backend ports before setup. Do not kill the frontend port;
   # launch will select a free frontend port automatically.
-  if command -v lsof >/dev/null 2>&1; then
-    lsof -t -i:8080 -i:"${LLM_PORT}" | xargs kill -9 >/dev/null 2>&1 || true
-  elif command -v fuser >/dev/null 2>&1; then
-    fuser -k "8080/tcp" >/dev/null 2>&1 || true
-    fuser -k "${LLM_PORT}/tcp" >/dev/null 2>&1 || true
-  fi
+  stop_managed_backends
 
   if ! bash "$SETUP_SCRIPT"; then
     echo ""
@@ -221,12 +234,7 @@ if [[ "$FRONTEND_PORT" != "$REQUESTED_FRONTEND_PORT" ]]; then
 fi
 
 # Clear managed backend ports
-if command -v lsof >/dev/null 2>&1; then
-  lsof -t -i:8080 -i:"${LLM_PORT}" | xargs kill -9 >/dev/null 2>&1 || true
-elif command -v fuser >/dev/null 2>&1; then
-  fuser -k "8080/tcp" >/dev/null 2>&1 || true
-  fuser -k "${LLM_PORT}/tcp" >/dev/null 2>&1 || true
-fi
+stop_managed_backends
 
 # Start the server
 echo "  Starting Uncensored AI Studio..."
